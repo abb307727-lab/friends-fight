@@ -1,0 +1,348 @@
+
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>3D ARENA: FRIENDS FIGHT</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101426;color:white;font-family:Arial,sans-serif;overflow:hidden;touch-action:none}
+canvas{display:block;width:100vw;height:100vh}
+#ui{position:fixed;inset:0;pointer-events:none}
+.top{display:flex;justify-content:space-between;padding:12px;gap:12px}
+.panel{background:#202945dd;padding:9px;border-radius:12px;min-width:35%;text-align:center}
+.bar{height:12px;background:#555;border-radius:20px;overflow:hidden;margin-top:6px}
+.hp{height:100%;background:#35e06f;width:100%}
+#status{text-align:center;margin-top:5px;color:#ffe58a}
+.controls{position:fixed;bottom:15px;left:0;right:0;display:flex;justify-content:space-between;padding:12px;pointer-events:none}
+.group{display:flex;gap:9px;align-items:end;pointer-events:auto}
+button{border:0;border-radius:50%;width:58px;height:58px;background:#ffffff35;color:white;font-size:20px;font-weight:bold;touch-action:none}
+button:active{background:#ffffff80}
+.attack{background:#d94b54}
+#start{position:fixed;inset:0;background:#101426;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;z-index:5;padding:20px;text-align:center}
+#start button{border-radius:12px;width:auto;height:auto;padding:13px 22px;background:#2676db}
+#start input{padding:12px;border-radius:9px;border:1px solid #526080;background:#202945;color:white;width:min(280px,90vw);font-size:16px}
+h1{text-align:center;font-size:26px}
+.small{font-size:13px;color:#b9c5df}
+</style>
+</head>
+<body>
+
+<div id="start">
+ <h1>⚔️ 3D ARENA<br>FRIENDS FIGHT</h1>
+ <p id="startText">เล่นออนไลน์กับเพื่อน 1 ต่อ 1</p>
+ <button onclick="createRoom()">สร้างห้อง</button>
+ <input id="roomCode" placeholder="ใส่รหัสห้องของเพื่อน">
+ <button onclick="joinRoom()">เข้าร่วมห้อง</button>
+ <p class="small">เซิร์ฟเวอร์: friends-fight.onrender.com</p>
+ <p id="connection" class="small">ยังไม่ได้เชื่อมต่อ</p>
+</div>
+
+<canvas id="game"></canvas>
+
+<div id="ui">
+ <div class="top">
+  <div class="panel">
+   <span id="name1">ผู้เล่น 1</span>
+   <div class="bar"><div id="hp1" class="hp"></div></div>
+  </div>
+  <div class="panel">
+   <span id="name2">ผู้เล่น 2</span>
+   <div class="bar"><div id="hp2" class="hp"></div></div>
+  </div>
+ </div>
+ <div id="status">รอผู้เล่น</div>
+</div>
+
+<div class="controls">
+ <div class="group">
+  <button id="left">◀</button>
+  <button id="right">▶</button>
+  <button id="jump">⬆</button>
+ </div>
+ <div class="group">
+  <button id="attack" class="attack">⚔</button>
+ </div>
+</div>
+
+<script>
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+
+let W=innerWidth,H=innerHeight;
+let ws=null,role=0,room="";
+let running=false,gameOver=false;
+let lastSend=0,lastState=0;
+let localInput={left:false,right:false,jump:false,attack:false};
+let remoteInput={left:false,right:false,jump:false,attack:false};
+let previousRemote={jump:false,attack:false};
+let previousLocal={jump:false,attack:false};
+let cooldown1=0,cooldown2=0;
+
+const p1={x:100,y:0,vx:0,vy:0,hp:100,color:"#36b8ff",face:1};
+const p2={x:0,y:0,vx:0,vy:0,hp:100,color:"#ffb13b",face:-1};
+
+function resize(){
+ W=innerWidth;H=innerHeight;
+ canvas.width=W*devicePixelRatio;
+ canvas.height=H*devicePixelRatio;
+ ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);
+}
+addEventListener("resize",resize);
+resize();
+
+function setStatus(t){
+ document.getElementById("status").textContent=t;
+}
+function connectionText(t){
+ document.getElementById("connection").textContent=t;
+}
+function updateBars(){
+ document.getElementById("hp1").style.width=p1.hp+"%";
+ document.getElementById("hp2").style.width=p2.hp+"%";
+}
+
+function resetGame(){
+ p1.x=100;p1.y=H-85;p1.vx=0;p1.vy=0;p1.hp=100;
+ p2.x=W-100;p2.y=H-85;p2.vx=0;p2.vy=0;p2.hp=100;
+ cooldown1=0;cooldown2=0;
+ gameOver=false;
+ updateBars();
+}
+
+function connect(){
+ return new Promise((resolve,reject)=>{
+  if(ws && ws.readyState===WebSocket.OPEN){resolve();return;}
+  connectionText("กำลังเชื่อมต่อ...");
+  ws=new WebSocket("wss://friends-fight.onrender.com");
+
+  ws.onopen=()=>{connectionText("เชื่อมต่อเซิร์ฟเวอร์แล้ว");resolve();};
+  ws.onerror=()=>{connectionText("เชื่อมต่อไม่สำเร็จ");reject();};
+  ws.onclose=()=>{connectionText("ขาดการเชื่อมต่อ");running=false;};
+  ws.onmessage=(event)=>{
+   let msg;
+   try{msg=JSON.parse(event.data)}catch(e){return}
+   handleMessage(msg);
+  };
+ });
+}
+
+async function createRoom(){
+ try{
+  await connect();
+  ws.send(JSON.stringify({type:"create"}));
+  document.getElementById("startText").textContent="กำลังสร้างห้อง...";
+ }catch(e){}
+}
+
+async function joinRoom(){
+ const code=document.getElementById("roomCode").value.trim().toUpperCase();
+ if(!code){connectionText("กรุณาใส่รหัสห้อง");return;}
+ try{
+  await connect();
+  ws.send(JSON.stringify({type:"join",code}));
+ }catch(e){}
+}
+
+function handleMessage(msg){
+ if(msg.type==="created"){
+  role=1;room=msg.code;
+  document.getElementById("startText").textContent="รหัสห้องของคุณ: "+room;
+  connectionText("ส่งรหัสนี้ให้เพื่อน แล้วรอเพื่อนเข้าห้อง");
+  setStatus("รอผู้เล่น 2 เข้าห้อง...");
+ }
+ if(msg.type==="joined"){
+  role=2;room=msg.code;
+  document.getElementById("start").style.display="none";
+  setStatus("เข้าห้องแล้ว กำลังรอเกมเริ่ม");
+  running=true;
+ }
+ if(msg.type==="opponent_joined"){
+  if(role===1){
+   resetGame();
+   running=true;
+   document.getElementById("start").style.display="none";
+   setStatus("ผู้เล่นครบแล้ว เริ่มเกม!");
+   sendState();
+  }
+ }
+ if(msg.type==="error"){
+  connectionText(msg.message||"เกิดข้อผิดพลาด");
+ }
+ if(msg.type==="opponent_left"){
+  running=false;
+  setStatus("เพื่อนออกจากห้องแล้ว");
+  document.getElementById("start").style.display="flex";
+  document.getElementById("startText").textContent="เพื่อนหลุดจากห้อง";
+ }
+ if(msg.type==="relay"){
+  const data=msg.data||{};
+  if(data.type==="input" && role===1){
+   remoteInput=data.input||remoteInput;
+  }
+  if(data.type==="state" && role===2){
+   applyState(data.state);
+  }
+ }
+}
+
+function sendState(){
+ if(!ws || ws.readyState!==WebSocket.OPEN)return;
+ ws.send(JSON.stringify({
+  type:"state",
+  state:{
+   p1:{x:p1.x,y:p1.y,hp:p1.hp,face:p1.face},
+   p2:{x:p2.x,y:p2.y,hp:p2.hp,face:p2.face},
+   running,gameOver
+  }
+ }));
+}
+
+function applyState(s){
+ if(!s)return;
+ Object.assign(p1,s.p1||{});
+ Object.assign(p2,s.p2||{});
+ running=s.running;
+ gameOver=s.gameOver;
+ updateBars();
+ if(gameOver)setStatus(p1.hp<=0?"ผู้เล่น 2 ชนะ!":"ผู้เล่น 1 ชนะ!");
+ else setStatus("กำลังต่อสู้!");
+}
+
+function getLocalPlayer(){return role===1?p1:p2;}
+
+function updateMovement(p,input,previous){
+ p.vx=input.left?-4:input.right?4:0;
+ if(input.jump && !previous.jump && p.vy===0)p.vy=-13;
+ p.face=(p===p1?(p.x<p2.x?1:-1):(p.x<p1.x?1:-1));
+}
+
+function updateFighter(p){
+ p.x+=p.vx;
+ p.y+=p.vy;
+ p.vy+=0.7;
+ const floor=H-85;
+ if(p.y>floor){p.y=floor;p.vy=0;}
+ p.x=Math.max(25,Math.min(W-25,p.x));
+}
+
+function doAttack(attacker,target,which){
+ if(which===1 && cooldown1>0)return;
+ if(which===2 && cooldown2>0)return;
+
+ if(Math.abs(attacker.x-target.x)<95 &&
+    Math.abs(attacker.y-target.y)<60){
+  target.hp=Math.max(0,target.hp-10);
+  updateBars();
+  if(target.hp<=0){
+   gameOver=true;running=false;
+   setStatus(which===1?"ผู้เล่น 1 ชนะ!":"ผู้เล่น 2 ชนะ!");
+  }
+ }
+ if(which===1)cooldown1=25;
+ else cooldown2=25;
+}
+
+function hostUpdate(){
+ updateMovement(p1,localInput,previousLocal);
+ updateMovement(p2,remoteInput,previousRemote);
+
+ if(localInput.attack && !previousLocal.attack)doAttack(p1,p2,1);
+ if(remoteInput.attack && !previousRemote.attack)doAttack(p2,p1,2);
+
+ updateFighter(p1);
+ updateFighter(p2);
+
+ previousLocal={...localInput};
+ previousRemote={...remoteInput};
+
+ if(cooldown1>0)cooldown1--;
+ if(cooldown2>0)cooldown2--;
+
+ updateBars();
+}
+
+function drawArena(){
+ const floor=H-80;
+ ctx.fillStyle="#18213a";ctx.fillRect(0,0,W,H);
+ ctx.fillStyle="#263b5c";ctx.fillRect(0,floor,W,80);
+ ctx.strokeStyle="#49658b";ctx.lineWidth=3;
+ ctx.beginPath();ctx.moveTo(0,floor);ctx.lineTo(W,floor);ctx.stroke();
+ ctx.fillStyle="#30476a";
+ for(let i=0;i<8;i++){
+  ctx.beginPath();ctx.arc(i*W/7,floor-100,35,Math.PI,0);ctx.fill();
+ }
+}
+
+function drawFighter(p){
+ const floor=H-80,x=p.x,y=p.y;
+ ctx.fillStyle="#0006";
+ ctx.beginPath();ctx.ellipse(x,floor+3,25,7,0,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle=p.color;ctx.fillRect(x-17,y-55,34,45);
+ ctx.fillStyle="#ffd5b5";
+ ctx.beginPath();ctx.arc(x,y-68,15,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle="#202030";
+ ctx.beginPath();ctx.arc(x,y-74,15,Math.PI,Math.PI*2);ctx.fill();
+ ctx.strokeStyle=p.color;ctx.lineWidth=9;ctx.lineCap="round";
+ ctx.beginPath();
+ ctx.moveTo(x-8,y-10);ctx.lineTo(x-13,y+5);
+ ctx.moveTo(x+8,y-10);ctx.lineTo(x+13,y+5);ctx.stroke();
+ ctx.strokeStyle="#dcecff";ctx.lineWidth=5;
+ ctx.beginPath();ctx.moveTo(x+p.face*15,y-40);
+ ctx.lineTo(x+p.face*38,y-58);ctx.stroke();
+}
+
+function holdButton(id,property){
+ const el=document.getElementById(id);
+ el.addEventListener("pointerdown",e=>{
+  e.preventDefault();localInput[property]=true;
+ });
+ ["pointerup","pointerleave","pointercancel"].forEach(ev=>{
+  el.addEventListener(ev,()=>localInput[property]=false);
+ });
+}
+
+holdButton("left","left");
+holdButton("right","right");
+holdButton("jump","jump");
+holdButton("attack","attack");
+
+addEventListener("keydown",e=>{
+ if(e.key==="ArrowLeft")localInput.left=true;
+ if(e.key==="ArrowRight")localInput.right=true;
+ if(e.key==="ArrowUp")localInput.jump=true;
+ if(e.code==="Space")localInput.attack=true;
+});
+addEventListener("keyup",e=>{
+ if(e.key==="ArrowLeft")localInput.left=false;
+ if(e.key==="ArrowRight")localInput.right=false;
+ if(e.key==="ArrowUp")localInput.jump=false;
+ if(e.code==="Space")localInput.attack=false;
+});
+
+function loop(time){
+ ctx.clearRect(0,0,W,H);
+ drawArena();
+
+ if(running && role===1){
+  hostUpdate();
+  if(time-lastState>50){sendState();lastState=time;}
+ }
+ else if(running && role===2){
+  if(ws && ws.readyState===WebSocket.OPEN && time-lastSend>50){
+   ws.send(JSON.stringify({type:"input",input:localInput}));
+   lastSend=time;
+  }
+ }
+
+ drawFighter(p1);
+ drawFighter(p2);
+ requestAnimationFrame(loop);
+}
+
+resetGame();
+loop(0);
+</script>
+</body>
+</html>
