@@ -1,23 +1,41 @@
+
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const WebSocket = require("ws");
 
 const PORT = process.env.PORT || 3000;
-const GAME_FILE = path.join(__dirname, "index.html");
+
+// ไฟล์เกมอยู่ในโฟลเดอร์ index.html
+const GAME_FILE = path.join(
+  __dirname,
+  "index.html",
+  "index.html"
+);
 
 const server = http.createServer((req, res) => {
-  if (req.url === "/health") {
-    res.writeHead(200, {
-      "Content-Type": "application/json"
+  const url = new URL(req.url, "http://localhost");
+
+  // ตรวจสอบเซิร์ฟเวอร์
+  if (url.pathname === "/health") {
+    const exists = fs.existsSync(GAME_FILE);
+
+    res.writeHead(exists ? 200 : 500, {
+      "Content-Type": "application/json; charset=utf-8"
     });
+
     return res.end(JSON.stringify({
       status: "online",
-      gameFile: fs.existsSync(GAME_FILE)
+      gameFile: exists,
+      filePath: GAME_FILE
     }));
   }
 
-  if (req.url !== "/" && req.url !== "/index.html") {
+  // เปิดหน้าเกม
+  if (
+    url.pathname !== "/" &&
+    url.pathname !== "/index.html"
+  ) {
     res.writeHead(404);
     return res.end("Not Found");
   }
@@ -44,6 +62,7 @@ const server = http.createServer((req, res) => {
   });
 });
 
+// WebSocket
 const wss = new WebSocket.Server({
   server,
   maxPayload: 64 * 1024
@@ -59,14 +78,22 @@ function send(ws, data) {
 
 function removePlayer(ws) {
   const code = ws.room;
+
   if (!code) return;
 
   const room = rooms.get(code);
-  if (!room) return;
+
+  if (!room) {
+    ws.room = null;
+    return;
+  }
 
   room.forEach(peer => {
     if (peer !== ws) {
-      send(peer, { type: "opponent_left" });
+      send(peer, {
+        type: "opponent_left"
+      });
+
       peer.room = null;
     }
   });
@@ -89,8 +116,11 @@ wss.on("connection", ws => {
       return;
     }
 
-    if (!msg || typeof msg.type !== "string") return;
+    if (!msg || typeof msg.type !== "string") {
+      return;
+    }
 
+    // สร้างห้อง
     if (msg.type === "create") {
       removePlayer(ws);
 
@@ -115,6 +145,7 @@ wss.on("connection", ws => {
       return;
     }
 
+    // เข้าร่วมห้อง
     if (msg.type === "join") {
       removePlayer(ws);
 
@@ -156,6 +187,7 @@ wss.on("connection", ws => {
       return;
     }
 
+    // ส่งข้อมูลระหว่างผู้เล่น
     const room = rooms.get(ws.room);
 
     if (!room) return;
@@ -175,12 +207,24 @@ wss.on("connection", ws => {
   });
 
   ws.on("error", err => {
-    console.error("WEBSOCKET ERROR:", err.message);
+    console.error(
+      "WEBSOCKET ERROR:",
+      err.message
+    );
   });
 });
 
+// เปิดเซิร์ฟเวอร์
 server.listen(PORT, "0.0.0.0", () => {
-  console.log("Friends Fight server running on port", PORT);
+  console.log(
+    "Friends Fight server running on port",
+    PORT
+  );
+
   console.log("Game file:", GAME_FILE);
-  console.log("Game file exists:", fs.existsSync(GAME_FILE));
+
+  console.log(
+    "Game file exists:",
+    fs.existsSync(GAME_FILE)
+  );
 });
